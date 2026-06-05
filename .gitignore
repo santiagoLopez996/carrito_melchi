@@ -1,0 +1,14 @@
+build/
+install/
+log/
+
+.vscode/
+*.pyc
+_pycache_/
+
+# PlatformIO, si también está en este repo
+.pio/
+
+# Archivos temporales
+*.swp
+*~
