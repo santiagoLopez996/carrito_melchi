@@ -1,5 +1,6 @@
 #include <chrono>
 #include <cstring>
+#include <mutex>
 #include <string>
 
 #include <arpa/inet.h>
@@ -8,6 +9,9 @@
 
 #include "rclcpp/rclcpp.hpp"
 #include "std_msgs/msg/string.hpp"
+#include "std_msgs/msg/float32.hpp"
+
+using namespace std::chrono_literals;
 
 class Esp32BridgeNode : public rclcpp::Node
 {
@@ -20,34 +24,56 @@ public:
         esp32_ip_ = this->get_parameter("esp32_ip").as_string();
         esp32_port_ = this->get_parameter("esp32_port").as_int();
 
-        subscriber_ = this->create_subscription<std_msgs::msg::String>(
-            "cmd_manual",
+        command_subscriber_ = this->create_subscription<std_msgs::msg::String>(
+            "/cmd_motor_safe",
             10,
-            std::bind(&Esp32BridgeNode::command_callback, this, std::placeholders::_1)
+            std::bind(&Esp32BridgeNode::commandCallback, this, std::placeholders::_1)
+        );
+
+        distance_publisher_ = this->create_publisher<std_msgs::msg::Float32>(
+            "/distancia_ultrasonico",
+            10
+        );
+
+        distance_timer_ = this->create_wall_timer(
+            150ms,
+            std::bind(&Esp32BridgeNode::requestDistance, this)
         );
 
         RCLCPP_INFO(this->get_logger(), "Nodo esp32_bridge_node iniciado");
-        RCLCPP_INFO(this->get_logger(), "Conectando a ESP32 en %s:%d",
-                    esp32_ip_.c_str(), esp32_port_);
+        RCLCPP_INFO(this->get_logger(), "ESP32 AP: %s:%d", esp32_ip_.c_str(), esp32_port_);
 
-        connect_to_esp32();
+        connectToEsp32();
     }
 
     ~Esp32BridgeNode()
     {
-        close_connection();
+        closeConnection();
     }
 
 private:
-    rclcpp::Subscription<std_msgs::msg::String>::SharedPtr subscriber_;
+    rclcpp::Subscription<std_msgs::msg::String>::SharedPtr command_subscriber_;
+    rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr distance_publisher_;
+    rclcpp::TimerBase::SharedPtr distance_timer_;
 
     std::string esp32_ip_;
     int esp32_port_;
     int socket_fd_ = -1;
 
-    bool connect_to_esp32()
+    std::mutex socket_mutex_;
+
+    void closeConnection()
     {
-        close_connection();
+        if (socket_fd_ >= 0)
+        {
+            close(socket_fd_);
+            socket_fd_ = -1;
+        }
+    }
+
+    bool connectToEsp32()
+    {
+        closeConnection();
 
         socket_fd_ = socket(AF_INET, SOCK_STREAM, 0);
 
@@ -58,8 +84,8 @@ private:
         }
 
         struct timeval timeout;
-        timeout.tv_sec = 1;
-        timeout.tv_usec = 0;
+        timeout.tv_sec = 0;
+        timeout.tv_usec = 300000; // 300 ms
 
         setsockopt(socket_fd_, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
         setsockopt(socket_fd_, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
@@ -70,32 +96,33 @@ private:
 
         if (inet_pton(AF_INET, esp32_ip_.c_str(), &server_addr.sin_addr) <= 0)
         {
-            RCLCPP_ERROR(this->get_logger(), "IP inválida: %s", esp32_ip_.c_str());
-            close_connection();
+            RCLCPP_ERROR(this->get_logger(), "IP invalida: %s", esp32_ip_.c_str());
+            closeConnection();
             return false;
         }
 
         if (connect(socket_fd_, reinterpret_cast<sockaddr*>(&server_addr), sizeof(server_addr)) < 0)
         {
             RCLCPP_WARN(this->get_logger(), "No se pudo conectar con la ESP32");
-            close_connection();
+            closeConnection();
             return false;
         }
 
-        RCLCPP_INFO(this->get_logger(), "Conexión establecida con la ESP32");
+        RCLCPP_INFO(this->get_logger(), "Conexion establecida con la ESP32");
         return true;
     }
 
-    void close_connection()
+    bool ensureConnection()
     {
         if (socket_fd_ >= 0)
         {
-            close(socket_fd_);
-            socket_fd_ = -1;
+            return true;
         }
+
+        return connectToEsp32();
     }
 
-    bool valid_command(char command)
+    bool isValidCommand(char command)
     {
         return command == 'w' ||
                command == 'a' ||
@@ -104,7 +131,7 @@ private:
                command == 'x';
     }
 
-    void command_callback(const std_msgs::msg::String::SharedPtr msg)
+    void commandCallback(const std_msgs::msg::String::SharedPtr msg)
     {
         if (msg->data.empty())
         {
@@ -113,30 +140,28 @@ private:
 
         char command = msg->data[0];
 
-        if (!valid_command(command))
+        if (!isValidCommand(command))
         {
-            RCLCPP_WARN(this->get_logger(), "Comando inválido recibido: %s", msg->data.c_str());
+            RCLCPP_WARN(this->get_logger(), "Comando invalido recibido: %s", msg->data.c_str());
             return;
         }
 
-        if (socket_fd_ < 0)
+        std::lock_guard<std::mutex> lock(socket_mutex_);
+
+        if (!ensureConnection())
         {
-            RCLCPP_WARN(this->get_logger(), "Sin conexión. Intentando reconectar...");
-            if (!connect_to_esp32())
-            {
-                RCLCPP_ERROR(this->get_logger(), "No se pudo enviar el comando");
-                return;
-            }
+            RCLCPP_ERROR(this->get_logger(), "No hay conexion con ESP32");
+            return;
         }
 
         int bytes_sent = send(socket_fd_, &command, 1, MSG_NOSIGNAL);
 
         if (bytes_sent < 0)
         {
-            RCLCPP_WARN(this->get_logger(), "Falló el envío. Reconectando...");
-            close_connection();
+            RCLCPP_WARN(this->get_logger(), "Fallo el envio del comando. Reconectando...");
+            closeConnection();
 
-            if (connect_to_esp32())
+            if (connectToEsp32())
             {
                 bytes_sent = send(socket_fd_, &command, 1, MSG_NOSIGNAL);
             }
@@ -148,7 +173,100 @@ private:
         }
         else
         {
-            RCLCPP_ERROR(this->get_logger(), "No se pudo enviar el comando: %c", command);
+            RCLCPP_ERROR(this->get_logger(), "No se pudo enviar comando: %c", command);
+        }
+    }
+
+    bool readLine(std::string & line)
+    {
+        line.clear();
+
+        char c;
+
+        while (true)
+        {
+            int bytes_received = recv(socket_fd_, &c, 1, 0);
+
+            if (bytes_received <= 0)
+            {
+                return false;
+            }
+
+            if (c == '\n')
+            {
+                return true;
+            }
+
+            if (c != '\r')
+            {
+                line += c;
+            }
+
+            if (line.size() > 32)
+            {
+                return false;
+            }
+        }
+    }
+
+    void requestDistance()
+    {
+        std::lock_guard<std::mutex> lock(socket_mutex_);
+
+        if (!ensureConnection())
+        {
+            RCLCPP_WARN_THROTTLE(
+                this->get_logger(),
+                *this->get_clock(),
+                2000,
+                "Sin conexion con ESP32 para leer distancia"
+            );
+            return;
+        }
+
+        char request = 'D';
+
+        int bytes_sent = send(socket_fd_, &request, 1, MSG_NOSIGNAL);
+
+        if (bytes_sent < 0)
+        {
+            closeConnection();
+            return;
+        }
+
+        std::string response;
+
+        if (!readLine(response))
+        {
+            RCLCPP_WARN_THROTTLE(
+                this->get_logger(),
+                *this->get_clock(),
+                2000,
+                "No se pudo leer distancia desde ESP32"
+            );
+
+            closeConnection();
+            return;
+        }
+
+        try
+        {
+            float distance = std::stof(response);
+
+            std_msgs::msg::Float32 distance_msg;
+            distance_msg.data = distance;
+
+            distance_publisher_->publish(distance_msg);
+
+            RCLCPP_INFO(
+                this->get_logger(),
+                "Distancia publicada: %.2f cm",
+                distance
+            );
+        }
+        catch (...)
+        {
+            RCLCPP_WARN(this->get_logger(), "Respuesta invalida de ESP32: %s", response.c_str());
         }
     }
 };

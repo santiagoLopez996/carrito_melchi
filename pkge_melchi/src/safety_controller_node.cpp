@@ -1,68 +1,95 @@
 #include <rclcpp/rclcpp.hpp>
 #include <std_msgs/msg/string.hpp>
-#include <std_msgs/msg/float32.hpp>
+#include <std_msgs/msg/bool.hpp>
 
 class SafetyControllerNode : public rclcpp::Node
 {
 public:
     SafetyControllerNode() : Node("safety_controller_node")
     {
-        // Recibe comandos del teclado
         manual_command_subscriber_ = this->create_subscription<std_msgs::msg::String>(
             "/cmd_manual",
             10,
             std::bind(&SafetyControllerNode::manualCommandCallback, this, std::placeholders::_1)
         );
 
-        // Recibe la distancia real del sensor ultrasónico
-        distance_subscriber_ = this->create_subscription<std_msgs::msg::Float32>(
-            "/distancia_ultrasonico",
+        obstacle_subscriber_ = this->create_subscription<std_msgs::msg::Bool>(
+            "/obstaculo",
             10,
-            std::bind(&SafetyControllerNode::distanceCallback, this, std::placeholders::_1)
+            std::bind(&SafetyControllerNode::obstacleCallback, this, std::placeholders::_1)
         );
 
-        // Publica el comando seguro hacia el nodo puente de la ESP32
         safe_command_publisher_ = this->create_publisher<std_msgs::msg::String>(
             "/cmd_motor_safe",
             10
         );
 
-        safety_distance_cm_ = 20.0;
-        current_distance_cm_ = 1000.0;
-        obstacle_detected_ = false;
-
         RCLCPP_INFO(this->get_logger(), "Nodo controlador de seguridad iniciado");
-        RCLCPP_INFO(this->get_logger(), "Distancia de seguridad: %.2f cm", safety_distance_cm_);
     }
 
 private:
-    void distanceCallback(const std_msgs::msg::Float32::SharedPtr msg)
+    rclcpp::Subscription<std_msgs::msg::String>::SharedPtr manual_command_subscriber_;
+    rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr obstacle_subscriber_;
+    rclcpp::Publisher<std_msgs::msg::String>::SharedPtr safe_command_publisher_;
+
+    bool obstacle_detected_ = false;
+    std::string last_manual_command_ = "x";
+
+    bool isForwardCommand(const std::string & command)
     {
-        current_distance_cm_ = msg->data;
+        return command == "w" || command == "W";
+    }
 
-        if (current_distance_cm_ > 0.0 && current_distance_cm_ <= safety_distance_cm_)
+    bool isValidCommand(const std::string & command)
+    {
+        return command == "w" ||
+               command == "a" ||
+               command == "s" ||
+               command == "d" ||
+               command == "x" ||
+               command == "W" ||
+               command == "A" ||
+               command == "S" ||
+               command == "D" ||
+               command == "X";
+    }
+
+    void publishSafeCommand(const std::string & command)
+    {
+        std_msgs::msg::String msg;
+        msg.data = command;
+        safe_command_publisher_->publish(msg);
+
+        RCLCPP_INFO(
+            this->get_logger(),
+            "Comando seguro publicado: %s",
+            command.c_str()
+        );
+    }
+
+    void obstacleCallback(const std_msgs::msg::Bool::SharedPtr msg)
+    {
+        bool previous_obstacle_state = obstacle_detected_;
+        obstacle_detected_ = msg->data;
+
+        if (obstacle_detected_ && !previous_obstacle_state)
         {
-            obstacle_detected_ = true;
+            RCLCPP_WARN(this->get_logger(), "Obstaculo detectado");
 
-            std_msgs::msg::String stop_msg;
-            stop_msg.data = "x";
-            safe_command_publisher_->publish(stop_msg);
+            if (isForwardCommand(last_manual_command_))
+            {
+                RCLCPP_WARN(
+                    this->get_logger(),
+                    "El carro estaba avanzando. Enviando full stop"
+                );
 
-            RCLCPP_WARN(
-                this->get_logger(),
-                "Objeto a %.2f cm. Enviando STOP",
-                current_distance_cm_
-            );
+                publishSafeCommand("x");
+            }
         }
-        else
-        {
-            obstacle_detected_ = false;
 
-            RCLCPP_INFO(
-                this->get_logger(),
-                "Distancia segura: %.2f cm",
-                current_distance_cm_
-            );
+        if (!obstacle_detected_ && previous_obstacle_state)
+        {
+            RCLCPP_INFO(this->get_logger(), "Obstaculo liberado");
         }
     }
 
@@ -70,40 +97,38 @@ private:
     {
         std::string command = msg->data;
 
-        std_msgs::msg::String safe_msg;
-
-        if ((command == "w" || command == "W") && obstacle_detected_)
+        if (command.empty())
         {
-            safe_msg.data = "x";
+            return;
+        }
 
+        command = command.substr(0, 1);
+
+        if (!isValidCommand(command))
+        {
             RCLCPP_WARN(
                 this->get_logger(),
-                "Avance bloqueado. Distancia actual: %.2f cm",
-                current_distance_cm_
+                "Comando manual invalido: %s",
+                command.c_str()
             );
+            return;
         }
-        else
+
+        last_manual_command_ = command;
+
+        if (obstacle_detected_ && isForwardCommand(command))
         {
-            safe_msg.data = command;
-
-            RCLCPP_INFO(
+            RCLCPP_WARN(
                 this->get_logger(),
-                "Comando permitido: %s | Distancia: %.2f cm",
-                command.c_str(),
-                current_distance_cm_
+                "Avance bloqueado por obstaculo. Enviando x"
             );
+
+            publishSafeCommand("x");
+            return;
         }
 
-        safe_command_publisher_->publish(safe_msg);
+        publishSafeCommand(command);
     }
-
-    rclcpp::Subscription<std_msgs::msg::String>::SharedPtr manual_command_subscriber_;
-    rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr distance_subscriber_;
-    rclcpp::Publisher<std_msgs::msg::String>::SharedPtr safe_command_publisher_;
-
-    float safety_distance_cm_;
-    float current_distance_cm_;
-    bool obstacle_detected_;
 };
 
 int main(int argc, char * argv[])

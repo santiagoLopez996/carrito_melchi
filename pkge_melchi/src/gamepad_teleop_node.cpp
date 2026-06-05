@@ -4,73 +4,86 @@
 #include "sensor_msgs/msg/joy.hpp"
 #include "std_msgs/msg/string.hpp"
 
+using namespace std::chrono_literals;
+
 class GamepadTeleopNode : public rclcpp::Node
 {
 public:
     GamepadTeleopNode() : Node("gamepad_teleop_node")
     {
-        publisher_ = this->create_publisher<std_msgs::msg::String>("cmd_manual", 10);
+        publisher_ = this->create_publisher<std_msgs::msg::String>("/cmd_manual", 10);
 
         subscriber_ = this->create_subscription<sensor_msgs::msg::Joy>(
-            "joy",
+            "/joy",
             10,
-            std::bind(&GamepadTeleopNode::joy_callback, this, std::placeholders::_1)
+            std::bind(&GamepadTeleopNode::joyCallback, this, std::placeholders::_1)
+        );
+
+        timer_ = this->create_wall_timer(
+            50ms,
+            std::bind(&GamepadTeleopNode::publishCurrentCommand, this)
         );
 
         RCLCPP_INFO(this->get_logger(), "Nodo gamepad_teleop_node iniciado");
-        RCLCPP_INFO(this->get_logger(), "Flechas Xbox:");
-        RCLCPP_INFO(this->get_logger(), "Arriba    -> w");
-        RCLCPP_INFO(this->get_logger(), "Abajo     -> s");
-        RCLCPP_INFO(this->get_logger(), "Izquierda -> a");
-        RCLCPP_INFO(this->get_logger(), "Derecha   -> d");
-        RCLCPP_INFO(this->get_logger(), "Soltar    -> x");
+        RCLCPP_INFO(this->get_logger(), "Publicando comando cada 50 ms");
     }
 
 private:
     rclcpp::Publisher<std_msgs::msg::String>::SharedPtr publisher_;
     rclcpp::Subscription<sensor_msgs::msg::Joy>::SharedPtr subscriber_;
+    rclcpp::TimerBase::SharedPtr timer_;
 
-    std::string last_command_ = "";
+    std::string current_command_ = "x";
+    std::string last_logged_command_ = "";
 
-    void publish_command(const std::string & command)
+    void joyCallback(const sensor_msgs::msg::Joy::SharedPtr msg)
     {
-        if (command == last_command_) {
-            return;
-        }
-
-        std_msgs::msg::String msg;
-        msg.data = command;
-
-        publisher_->publish(msg);
-        last_command_ = command;
-
-        RCLCPP_INFO(this->get_logger(), "Comando publicado: %s", command.c_str());
-    }
-
-    void joy_callback(const sensor_msgs::msg::Joy::SharedPtr msg)
-    {
-        if (msg->axes.size() <= 7) {
-            RCLCPP_WARN(this->get_logger(), "El mensaje /joy no tiene suficientes axes");
+        if (msg->axes.size() <= 7)
+        {
+            current_command_ = "x";
             return;
         }
 
         float dpad_x = msg->axes[6];
         float dpad_y = msg->axes[7];
 
-        if (dpad_y > 0.5) {
-            publish_command("w");   // Adelante
+        if (dpad_y > 0.5)
+        {
+            current_command_ = "w";
         }
-        else if (dpad_y < -0.5) {
-            publish_command("s");   // Atrás
+        else if (dpad_y < -0.5)
+        {
+            current_command_ = "s";
         }
-        else if (dpad_x > 0.5) {
-            publish_command("a");   // Izquierda
+        else if (dpad_x > 0.5)
+        {
+            current_command_ = "a";
         }
-        else if (dpad_x < -0.5) {
-            publish_command("d");   // Derecha
+        else if (dpad_x < -0.5)
+        {
+            current_command_ = "d";
         }
-        else {
-            publish_command("x");   // Full stop al soltar
+        else
+        {
+            current_command_ = "x";
+        }
+    }
+
+    void publishCurrentCommand()
+    {
+        std_msgs::msg::String msg;
+        msg.data = current_command_;
+        publisher_->publish(msg);
+
+        if (current_command_ != last_logged_command_)
+        {
+            RCLCPP_INFO(
+                this->get_logger(),
+                "Comando actual: %s",
+                current_command_.c_str()
+            );
+
+            last_logged_command_ = current_command_;
         }
     }
 };

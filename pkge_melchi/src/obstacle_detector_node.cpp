@@ -7,6 +7,10 @@ class ObstacleDetectorNode : public rclcpp::Node
 public:
     ObstacleDetectorNode() : Node("obstacle_detector_node")
     {
+        this->declare_parameter<float>("obstacle_threshold_cm", 20.0);
+
+        obstacle_threshold_cm_ = this->get_parameter("obstacle_threshold_cm").as_double();
+
         distance_subscriber_ = this->create_subscription<std_msgs::msg::Float32>(
             "/distancia_ultrasonico",
             10,
@@ -18,9 +22,8 @@ public:
             10
         );
 
-        obstacle_threshold_cm_ = 20.0;
-
-        RCLCPP_INFO(this->get_logger(), "Nodo detector de obstáculos iniciado");
+        RCLCPP_INFO(this->get_logger(), "Nodo detector de obstaculos iniciado");
+        RCLCPP_INFO(this->get_logger(), "Umbral: %.2f cm", obstacle_threshold_cm_);
     }
 
 private:
@@ -29,19 +32,26 @@ private:
         float distance = msg->data;
 
         std_msgs::msg::Bool obstacle_msg;
+        obstacle_msg.data = distance > 0.0 && distance <= obstacle_threshold_cm_;
 
-        if (distance > 0.0 && distance < obstacle_threshold_cm_)
+        obstacle_publisher_->publish(obstacle_msg);
+
+        if (obstacle_msg.data)
         {
-            obstacle_msg.data = true;
-            RCLCPP_WARN(this->get_logger(), "Obstáculo detectado a %.2f cm", distance);
+            RCLCPP_WARN(
+                this->get_logger(),
+                "Obstaculo detectado a %.2f cm",
+                distance
+            );
         }
         else
         {
-            obstacle_msg.data = false;
-            RCLCPP_INFO(this->get_logger(), "Sin obstáculo. Distancia: %.2f cm", distance);
+            RCLCPP_INFO(
+                this->get_logger(),
+                "Sin obstaculo. Distancia: %.2f cm",
+                distance
+            );
         }
-
-        obstacle_publisher_->publish(obstacle_msg);
     }
 
     rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr distance_subscriber_;
