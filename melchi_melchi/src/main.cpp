@@ -2,21 +2,22 @@
 #include <WiFi.h>
 #include "carrito.h"
 
-// Datos de la red WiFi creada por la ESP32
 const char* ssid = "Esp32";
 const char* password = "12345678";
 
-// Servidor TCP en la ESP32
-WiFiServer server(80);
+WiFiServer motorServer(80);
+WiFiServer sensorServer(81);
 
-// Cliente conectado desde el PC
-WiFiClient client;
+WiFiClient motorClient;
+WiFiClient sensorClient;
 
-// Función para medir distancia con el sensor ultrasónico
+unsigned long ultimoComandoMotor = 0;
+const unsigned long TIEMPO_MAX_SIN_COMANDO = 300;
+bool carroEnMovimiento = false;
+
 long medirDistancia()
 {
   long t;
-  long d;
 
   digitalWrite(Trigger, LOW);
   delayMicroseconds(2);
@@ -25,74 +26,65 @@ long medirDistancia()
   delayMicroseconds(10);
   digitalWrite(Trigger, LOW);
 
-  t = pulseIn(Echo, HIGH, 12000); // timeout de 30 ms
+  t = pulseIn(Echo, HIGH, 6000);
 
   if (t == 0)
   {
-    return 999; // Si no detecta nada, se asume distancia lejana
+    return 999;
   }
 
-  d = t / 59;
-  return d;
+  return t / 59;
 }
 
-void procesarComando(char comando)
+void detenerCarro()
+{
+  fullStop(pinMotorA);
+  fullStop(pinMotorB);
+  carroEnMovimiento = false;
+}
+
+void procesarComandoMotor(char comando)
 {
   switch (comando)
   {
     case 'w':
-    case 'W':
-      Serial.println("Adelante");
       moveForward(pinMotorA);
       moveForward(pinMotorB);
+      ultimoComandoMotor = millis();
+      carroEnMovimiento = true;
       break;
 
     case 's':
-    case 'S':
-      Serial.println("Atras");
       moveBackward(pinMotorA);
       moveBackward(pinMotorB);
+      ultimoComandoMotor = millis();
+      carroEnMovimiento = true;
       break;
 
     case 'a':
-    case 'A':
-      Serial.println("Izquierda");
       moveLeft(pinMotorA, pinMotorB);
+      ultimoComandoMotor = millis();
+      carroEnMovimiento = true;
       break;
 
     case 'd':
-      Serial.println("Derecha");
       moveRight(pinMotorA, pinMotorB);
+      ultimoComandoMotor = millis();
+      carroEnMovimiento = true;
       break;
 
     case 'x':
-    case 'X':
-      Serial.println("Stop");
-      fullStop(pinMotorA);
-      fullStop(pinMotorB);
+      detenerCarro();
       break;
-
-    case 'D':
-    {
-      long distancia = medirDistancia();
-
-      Serial.print("Distancia enviada a ROS2: ");
-      Serial.print(distancia);
-      Serial.println(" cm");
-
-      if (client && client.connected())
-      {
-        client.println(distancia);
-      }
-
-      break;
-    }
 
     default:
-      Serial.print("Comando no valido: ");
-      Serial.println(comando);
       break;
   }
+}
+
+bool comandoMotorValido(char c)
+{
+  return c == 'w' || c == 'a' || c == 's' || c == 'd' || c == 'x';
 }
 
 void setup()
@@ -108,50 +100,87 @@ void setup()
   pinMode(Echo, INPUT);
   digitalWrite(Trigger, LOW);
 
-  fullStop(pinMotorA);
-  fullStop(pinMotorB);
+  detenerCarro();
 
   WiFi.softAP(ssid, password);
 
-  Serial.println("Red WiFi creada correctamente");
-  Serial.print("Nombre de la red: ");
-  Serial.println(ssid);
-
-  Serial.print("IP de la ESP32: ");
+  Serial.println("Red WiFi creada");
+  Serial.print("IP ESP32: ");
   Serial.println(WiFi.softAPIP());
 
-  server.begin();
+  motorServer.begin();
+  sensorServer.begin();
 
-  Serial.println("Servidor TCP iniciado");
+  Serial.println("Servidor motores puerto 80");
+  Serial.println("Servidor sensor puerto 81");
 }
 
 void loop()
 {
-  if (!client || !client.connected())
+  if (!motorClient || !motorClient.connected())
   {
-    WiFiClient nuevoCliente = server.available();
+    WiFiClient nuevoMotorClient = motorServer.available();
 
-    if (nuevoCliente)
+    if (nuevoMotorClient)
     {
-      client = nuevoCliente;
-      Serial.println("Nuevo cliente conectado");
+      motorClient = nuevoMotorClient;
+      motorClient.setNoDelay(true);
+      Serial.println("Cliente de motores conectado");
     }
   }
 
-  if (client && client.connected() && client.available() > 0)
+  if (!sensorClient || !sensorClient.connected())
   {
-    char comando = client.read();
+    WiFiClient nuevoSensorClient = sensorServer.available();
 
-    if (comando == '\n' || comando == '\r')
+    if (nuevoSensorClient)
     {
-      return;
+      sensorClient = nuevoSensorClient;
+      sensorClient.setNoDelay(true);
+      Serial.println("Cliente de sensor conectado");
     }
-
-    Serial.print("Comando recibido: ");
-    Serial.println(comando);
-
-    procesarComando(comando);
   }
 
-  delay(10);
+  if (motorClient && motorClient.connected() && motorClient.available() > 0)
+  {
+    char ultimoComando = '\0';
+
+    while (motorClient.available() > 0)
+    {
+      char c = motorClient.read();
+
+      if (c >= 'A' && c <= 'Z')
+      {
+        c = c + 32;
+      }
+
+      if (comandoMotorValido(c))
+      {
+        ultimoComando = c;
+      }
+    }
+
+    if (ultimoComando != '\0')
+    {
+      procesarComandoMotor(ultimoComando);
+    }
+  }
+
+  if (sensorClient && sensorClient.connected() && sensorClient.available() > 0)
+  {
+    char solicitud = sensorClient.read();
+
+    if (solicitud == 'D')
+    {
+      long distancia = medirDistancia();
+      sensorClient.println(distancia);
+    }
+  }
+
+  if (carroEnMovimiento && millis() - ultimoComandoMotor > TIEMPO_MAX_SIN_COMANDO)
+  {
+    detenerCarro();
+  }
+
+  delay(1);
 }

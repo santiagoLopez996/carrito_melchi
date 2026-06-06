@@ -17,13 +17,6 @@ ament_target_dependencies(
   std_msgs
 )
 
-add_executable(esp32_bridge_node src/esp32_bridge_node.cpp)
-ament_target_dependencies(
-  esp32_bridge_node
-  rclcpp
-  std_msgs
-)
-
 add_executable(gamepad_teleop_node src/gamepad_teleop_node.cpp)
 ament_target_dependencies(
   gamepad_teleop_node
@@ -45,13 +38,27 @@ ament_target_dependencies(
   rclcpp
   std_msgs
 )
+add_executable(esp32_motor_bridge_node src/esp32_motor_bridge_node.cpp)
+ament_target_dependencies(
+  esp32_motor_bridge_node
+  rclcpp
+  std_msgs
+)
+
+add_executable(esp32_sensor_bridge_node src/esp32_sensor_bridge_node.cpp)
+ament_target_dependencies(
+  esp32_sensor_bridge_node
+  rclcpp
+  std_msgs
+)
 
 install(TARGETS
   teleop_keyboard_node
-  esp32_bridge_node
   gamepad_teleop_node
-  obstacle_detector_node
   safety_controller_node
+  obstacle_detector_node
+  esp32_motor_bridge_node
+  esp32_sensor_bridge_node
   DESTINATION lib/${PROJECT_NAME}
 )
 

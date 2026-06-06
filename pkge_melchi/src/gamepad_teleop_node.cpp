@@ -11,7 +11,10 @@ class GamepadTeleopNode : public rclcpp::Node
 public:
     GamepadTeleopNode() : Node("gamepad_teleop_node")
     {
-        publisher_ = this->create_publisher<std_msgs::msg::String>("/cmd_manual", 10);
+        publisher_ = this->create_publisher<std_msgs::msg::String>(
+    "/cmd_manual",
+    rclcpp::QoS(rclcpp::KeepLast(1))
+);
 
         subscriber_ = this->create_subscription<sensor_msgs::msg::Joy>(
             "/joy",
@@ -20,12 +23,12 @@ public:
         );
 
         timer_ = this->create_wall_timer(
-            50ms,
+            30ms,
             std::bind(&GamepadTeleopNode::publishCurrentCommand, this)
         );
 
         RCLCPP_INFO(this->get_logger(), "Nodo gamepad_teleop_node iniciado");
-        RCLCPP_INFO(this->get_logger(), "Publicando comando cada 50 ms");
+        RCLCPP_INFO(this->get_logger(), "Publicando comando cada 30 ms");
     }
 
 private:

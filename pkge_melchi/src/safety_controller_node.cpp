@@ -7,6 +7,7 @@ class SafetyControllerNode : public rclcpp::Node
 public:
     SafetyControllerNode() : Node("safety_controller_node")
     {
+        auto qos = rclcpp::QoS(rclcpp::KeepLast(1));
         manual_command_subscriber_ = this->create_subscription<std_msgs::msg::String>(
             "/cmd_manual",
             10,
