@@ -62,7 +62,7 @@ En el repositorio se pueden encontrar las siguientes carpetas:
     └── src
         ├── main.cpp
         └── pub_string_topic.cpp
-<pre>
+</pre>
 
 Aqui podemos visualizar el arbol de archivos en los que se encuentran los paquetes y nodos necesarios para la ejecución.
 
